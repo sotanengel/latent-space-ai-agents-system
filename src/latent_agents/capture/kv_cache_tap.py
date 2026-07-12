@@ -33,16 +33,35 @@ class LayerKV:
 def _normalise(
     past_key_values: Any,
 ) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    """Accept legacy tuple-of-tuples and transformers >=4.43 `DynamicCache`."""
-    # DynamicCache exposes .key_cache / .value_cache parallel lists.
+    """Accept legacy tuple-of-tuples and transformers Cache objects."""
+    # DynamicCache / legacy Cache: parallel key_cache / value_cache lists.
     if hasattr(past_key_values, "key_cache") and hasattr(past_key_values, "value_cache"):
         keys = list(past_key_values.key_cache)
         vals = list(past_key_values.value_cache)
         if len(keys) != len(vals):
             raise ValueError("DynamicCache key/value layer count mismatch")
         return list(zip(keys, vals, strict=True))
-    # Legacy: tuple[tuple[K, V], ...]
-    return [(k, v) for k, v in past_key_values]
+    # transformers >=5 layered Cache API
+    layers = getattr(past_key_values, "layers", None)
+    if layers is not None:
+        out: list[tuple[torch.Tensor, torch.Tensor]] = []
+        for layer in layers:
+            key = getattr(layer, "keys", None)
+            value = getattr(layer, "values", None)
+            if key is None or value is None:
+                key = getattr(layer, "key_cache", key)
+                value = getattr(layer, "value_cache", value)
+            if key is None or value is None:
+                raise ValueError(f"unsupported cache layer type: {type(layer)!r}")
+            out.append((key, value))
+        return out
+    # Legacy: tuple[tuple[K, V, ...], ...] — only first two tensors are K/V
+    out = []
+    for item in past_key_values:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            raise ValueError(f"unsupported past_key_values item: {type(item)!r}")
+        out.append((item[0], item[1]))
+    return out
 
 
 class KVCacheTap:
